@@ -117,17 +117,70 @@ export interface Patient {
 }
 export type PatientInsert = Omit<Patient, 'id' | 'created_at' | 'updated_at'>
 
+export interface PatientConsent {
+  id: string
+  patient_id: string
+  patient_uid: string
+  patient_name: string
+  consent_given: boolean
+  consent_version: string
+  consent_scope: string[]
+  signature_data_url?: string | null
+  verified_by?: string | null
+  consented_at: string
+  status: 'active' | 'withdrawn'
+}
+
+export interface FallRiskAssessment {
+  id: string
+  patient_id: string
+  patient_uid: string
+  patient_name: string
+  patient_age?: number
+  patient_gender?: string
+  visit_id?: string | null
+  bill_number?: string | null
+  assessment_date: string
+  status: 'completed' | 'offline_pending'
+  recorded_offline?: boolean
+  criteria: {
+    history_of_fall_6m: 'YES' | 'NO' | null
+    taking_risk_medication: 'YES' | 'NO' | null
+    use_of_walking_aids: 'YES' | 'NO' | null
+    cognitive_status_intact: 'YES' | 'NO' | null
+    vertigo_dizziness: 'YES' | 'NO' | null
+    vision_impairments: 'YES' | 'NO' | null
+    child_below_15: 'YES' | 'NO' | null
+    elderly_above_60: 'YES' | 'NO' | null
+    difficulty_performing_adls: 'YES' | 'NO' | null
+    pregnant_female: 'YES' | 'NO' | null
+    chronic_pain_balance_issues: 'YES' | 'NO' | null
+    drugs_alcohol_dependency: 'YES' | 'NO' | null
+    chemo_or_radiation_therapy: 'YES' | 'NO' | null
+    immuno_compromised: 'YES' | 'NO' | null
+  }
+  suspected_fall_risk: 'YES' | 'NO' | null
+  notes?: string | null
+  recorded_by?: string | null
+  centre_name?: string | null
+  created_at: string
+  updated_at?: string
+}
+
 export interface ClinicalAssessment {
   id: string
   patient_id: string
   patient_uid: string
   type: 'physiotherapy' | 'neurotherapy'
+  status?: 'draft' | 'completed'
+  skipped_sections?: string[]
   assessment_date: string
   doctor_id?: string | null
   doctor_name?: string | null
   vas_score?: number | null
   data: Record<string, any>
   created_at: string
+  updated_at?: string
 }
 
 export interface Service {

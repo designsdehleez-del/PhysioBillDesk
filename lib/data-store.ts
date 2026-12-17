@@ -5443,12 +5443,15 @@ export async function saveAssessment(assessment: Partial<ClinicalAssessment>): P
     patient_id: assessment.patient_id || '',
     patient_uid: assessment.patient_uid || 'CLN-PATIENT',
     type: assessment.type || 'physiotherapy',
+    status: assessment.status || 'completed',
+    skipped_sections: assessment.skipped_sections || [],
     assessment_date: assessment.assessment_date || new Date().toISOString().split('T')[0],
     doctor_id: assessment.doctor_id || null,
     doctor_name: assessment.doctor_name || null,
     vas_score: assessment.vas_score !== undefined && assessment.vas_score !== null ? Number(assessment.vas_score) : null,
     data: assessment.data || {},
     created_at: assessment.created_at || new Date().toISOString(),
+    updated_at: new Date().toISOString(),
   }
 
   const updated = [newRecord, ...current.filter(a => a.id !== newRecord.id)]
@@ -5472,4 +5475,99 @@ export async function saveAssessment(assessment: Partial<ClinicalAssessment>): P
   }
 
   return newRecord
+}
+
+export async function savePatientConsent(consent: Partial<import('@/lib/supabase/types').PatientConsent>) {
+  const CACHE_KEY = 'physio_patient_consents_v1'
+  const res = await fetch('/api/consent', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(consent),
+  })
+  const json = await res.json()
+  const saved = json.data || consent
+  if (typeof window !== 'undefined' && saved?.patient_uid) {
+    try {
+      const existing = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}')
+      existing[saved.patient_uid] = saved
+      localStorage.setItem(CACHE_KEY, JSON.stringify(existing))
+    } catch (_) {}
+  }
+  return saved
+}
+
+export async function getPatientConsent(uidOrId: string): Promise<import('@/lib/supabase/types').PatientConsent | null> {
+  const CACHE_KEY = 'physio_patient_consents_v1'
+  try {
+    const res = await fetch(`/api/consent?uid=${encodeURIComponent(uidOrId)}&patientId=${encodeURIComponent(uidOrId)}`, { cache: 'no-store' })
+    if (res.ok) {
+      const json = await res.json()
+      if (json.success && Array.isArray(json.data) && json.data.length > 0) {
+        return json.data[0]
+      }
+    }
+  } catch (_) {}
+  if (typeof window !== 'undefined') {
+    try {
+      const existing = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}')
+      return existing[uidOrId] || null
+    } catch (_) {}
+  }
+  return null
+}
+
+export async function getFallRiskAssessments(patientId?: string): Promise<import('@/lib/supabase/types').FallRiskAssessment[]> {
+  const CACHE_KEY = 'physio_fall_risk_assessments_v1'
+  let cloudList: import('@/lib/supabase/types').FallRiskAssessment[] = []
+  try {
+    const qs = patientId ? `?uid=${encodeURIComponent(patientId)}&patientId=${encodeURIComponent(patientId)}` : ''
+    const res = await fetch(`/api/fall-risk${qs}`, { cache: 'no-store' })
+    if (res.ok) {
+      const json = await res.json()
+      if (json.success && Array.isArray(json.data)) {
+        cloudList = json.data
+      }
+    }
+  } catch (_) {}
+
+  let localList: import('@/lib/supabase/types').FallRiskAssessment[] = []
+  if (typeof window !== 'undefined') {
+    try {
+      localList = JSON.parse(localStorage.getItem(CACHE_KEY) || '[]')
+      if (!Array.isArray(localList)) localList = []
+    } catch (_) {}
+  }
+
+  const map = new Map<string, import('@/lib/supabase/types').FallRiskAssessment>()
+  for (const item of [...localList, ...cloudList]) {
+    if (!item?.id) continue
+    const prev = map.get(item.id)
+    if (!prev || (item.updated_at || item.created_at) >= (prev.updated_at || prev.created_at)) {
+      map.set(item.id, item)
+    }
+  }
+  const merged = Array.from(map.values()).sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
+  if (patientId) {
+    return merged.filter(r => r.patient_id === patientId || r.patient_uid === patientId)
+  }
+  return merged
+}
+
+export async function saveFallRiskAssessment(record: Partial<import('@/lib/supabase/types').FallRiskAssessment>) {
+  const CACHE_KEY = 'physio_fall_risk_assessments_v1'
+  const res = await fetch('/api/fall-risk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(record),
+  })
+  const json = await res.json()
+  const saved = json.data || record
+  if (typeof window !== 'undefined' && saved?.id) {
+    try {
+      const existing = JSON.parse(localStorage.getItem(CACHE_KEY) || '[]')
+      const updated = [saved, ...(Array.isArray(existing) ? existing.filter((x: any) => x.id !== saved.id) : [])]
+      localStorage.setItem(CACHE_KEY, JSON.stringify(updated))
+    } catch (_) {}
+  }
+  return saved
 }

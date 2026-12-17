@@ -66,12 +66,15 @@ export async function POST(request: Request) {
       patient_id: body.patient_id || '',
       patient_uid: patientUid,
       type: body.type || 'physiotherapy',
+      status: body.status || 'completed',
+      skipped_sections: body.skipped_sections || [],
       assessment_date: assessmentDate,
       doctor_id: body.doctor_id || null,
       doctor_name: body.doctor_name || null,
       vas_score: body.vas_score !== undefined && body.vas_score !== null ? Number(body.vas_score) : null,
       data: body.data || {},
       created_at: body.created_at || new Date().toISOString(),
+      updated_at: new Date().toISOString(),
     }
 
     const supabase = createAdminClient()

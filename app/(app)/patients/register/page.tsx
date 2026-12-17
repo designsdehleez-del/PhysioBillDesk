@@ -8,9 +8,11 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { registerPatient, getDoctors, getPhysiotherapists } from '@/lib/data-store'
+import { registerPatient, getDoctors, getPhysiotherapists, savePatientConsent } from '@/lib/data-store'
 import type { Doctor, Physiotherapist } from '@/lib/supabase/types'
 import { isValidPhone, isValidEmail } from '@/lib/utils'
+import { DpdpConsentCard } from '@/components/patients/dpdp-consent-card'
+import { useAuth } from '@/contexts/auth-context'
 
 interface FormData {
   full_name: string
@@ -35,6 +37,7 @@ interface Errors { [k: string]: string }
 
 export default function RegisterPatientPage() {
   const router = useRouter()
+  const { profile } = useAuth()
   const [form, setForm] = useState<FormData>({ 
     full_name: '', age: '', gender: '', phone: '', email: '', address: '', blood_group: '',
     primary_doctor_id: '', physiotherapist_id: '',
@@ -44,6 +47,8 @@ export default function RegisterPatientPage() {
   })
   const [doctors, setDoctors] = useState<Doctor[]>([])
   const [physiotherapists, setPhysiotherapists] = useState<Physiotherapist[]>([])
+  const [consentChecked, setConsentChecked] = useState(false)
+  const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(null)
   const [errors, setErrors] = useState<Errors>({})
   const [loading, setLoading] = useState(false)
   const [success, setSuccess] = useState<{ uid: string; id: string } | null>(null)
@@ -71,6 +76,8 @@ export default function RegisterPatientPage() {
     if (!form.phone.trim()) e.phone = 'Phone is required'
     else if (!isValidPhone(form.phone)) e.phone = 'Enter a valid phone number'
     if (form.email && !isValidEmail(form.email)) e.email = 'Enter a valid email'
+    if (!consentChecked) e.consent = 'Patient consent checkbox must be ticked before registration (DPDP Act, 2023).'
+    else if (!signatureDataUrl) e.consent = 'Patient / guardian digital signature is required to complete consent.'
     setErrors(e); return Object.keys(e).length === 0
   }
 
@@ -97,6 +104,17 @@ export default function RegisterPatientPage() {
         emergency_contact_phone: form.emergency_contact_phone || null,
         initial_complaint: form.initial_complaint || null,
       })
+      await savePatientConsent({
+        patient_id: res.id,
+        patient_uid: res.uid,
+        patient_name: form.full_name.trim(),
+        consent_given: true,
+        consent_version: 'DPDP-2023-v1.0',
+        signature_data_url: signatureDataUrl,
+        verified_by: profile?.name || 'Front Desk Reception',
+        consented_at: new Date().toISOString(),
+        status: 'active',
+      }).catch((err) => console.warn('Consent log warning:', err))
       setSuccess({ uid: res.uid, id: res.id })
     } catch (err: unknown) {
       setErrors({ _: err instanceof Error ? err.message : 'Registration failed' })
@@ -317,6 +335,15 @@ export default function RegisterPatientPage() {
                 </div>
               </div>
             </div>
+
+            <DpdpConsentCard
+              consentChecked={consentChecked}
+              onConsentCheckedChange={setConsentChecked}
+              signatureDataUrl={signatureDataUrl}
+              onSignatureChange={setSignatureDataUrl}
+              patientName={form.full_name.trim() || undefined}
+              error={errors.consent}
+            />
 
             <div className="flex gap-3 pt-4">
               <Button type="submit" disabled={loading} className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs h-11 rounded-xl shadow-xs">

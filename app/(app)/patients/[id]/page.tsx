@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { useParams, useRouter } from 'next/navigation'
-import { ArrowLeft, Printer, Receipt, User, FileText, Activity, Plus, Stethoscope, Download } from 'lucide-react'
+import { ArrowLeft, Printer, Receipt, User, FileText, Activity, Plus, Stethoscope, Download, ShieldCheck, AlertTriangle, Pencil, Clock } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -11,11 +11,12 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { createClient } from '@/lib/supabase/client'
 import { formatCurrency, formatDate, formatDateTime } from '@/lib/utils'
-import type { Patient, VisitWithServices, ClinicalAssessment } from '@/lib/supabase/types'
+import type { Patient, VisitWithServices, ClinicalAssessment, PatientConsent, FallRiskAssessment } from '@/lib/supabase/types'
 
 import { PrintableInvoiceModal } from '@/components/billing/printable-invoice-modal'
-import { StoredVisit, getPatients, getVisits, getPatientAssessments, addPatientAssessment, getAssessments, type PatientAssessment } from '@/lib/data-store'
+import { StoredVisit, getPatients, getVisits, getPatientAssessments, addPatientAssessment, getAssessments, getPatientConsent, getFallRiskAssessments, saveFallRiskAssessment, type PatientAssessment } from '@/lib/data-store'
 import { getAssessmentPdfUrl } from '@/lib/whatsapp'
+import { FallRiskCard, createDefaultFallRiskCriteria, computeSuspectedFallRisk, type FallRiskCriteria } from '@/components/billing/fall-risk-card'
 
 export default function PatientDetailPage() {
   const { id } = useParams<{ id: string }>()
@@ -24,6 +25,14 @@ export default function PatientDetailPage() {
   const [visits, setVisits] = useState<VisitWithServices[]>([])
   const [assessments, setAssessments] = useState<PatientAssessment[]>([])
   const [clinicalAssessments, setClinicalAssessments] = useState<ClinicalAssessment[]>([])
+  const [consent, setConsent] = useState<PatientConsent | null>(null)
+  const [fallRisks, setFallRisks] = useState<FallRiskAssessment[]>([])
+  const [editingFallRisk, setEditingFallRisk] = useState<FallRiskAssessment | null>(null)
+  const [fallRiskModalOpen, setFallRiskModalOpen] = useState(false)
+  const [fallRiskCriteria, setFallRiskCriteria] = useState<FallRiskCriteria>(createDefaultFallRiskCriteria())
+  const [fallRiskOffline, setFallRiskOffline] = useState(false)
+  const [fallRiskSuspected, setFallRiskSuspected] = useState<'YES' | 'NO'>('NO')
+  const [fallRiskSaving, setFallRiskSaving] = useState(false)
   const [loading, setLoading] = useState(true)
   const [modalVisit, setModalVisit] = useState<StoredVisit | null>(null)
   const [modalOpen, setModalOpen] = useState(false)
@@ -122,6 +131,13 @@ export default function PatientDetailPage() {
       const cAssList = await getAssessments(id)
       setClinicalAssessments(cAssList)
 
+      const [cConsent, frList] = await Promise.all([
+        getPatientConsent(patientData?.uid || id).catch(() => null),
+        getFallRiskAssessments(patientData?.uid || id).catch(() => []),
+      ])
+      setConsent(cConsent)
+      setFallRisks(frList)
+
       setLoading(false)
     }
     load()
@@ -147,6 +163,50 @@ export default function PatientDetailPage() {
       console.error('Failed to save assessment:', err)
     } finally {
       setAssSaving(false)
+    }
+  }
+
+  const openFallRiskEditor = (record?: FallRiskAssessment) => {
+    if (!patient) return
+    if (record) {
+      setEditingFallRisk(record)
+      setFallRiskCriteria(record.criteria || createDefaultFallRiskCriteria(patient.age))
+      setFallRiskOffline(record.status === 'offline_pending' || Boolean(record.recorded_offline))
+      setFallRiskSuspected(record.suspected_fall_risk || computeSuspectedFallRisk(record.criteria || createDefaultFallRiskCriteria(patient.age)))
+    } else {
+      const defaults = createDefaultFallRiskCriteria(patient.age)
+      setEditingFallRisk(null)
+      setFallRiskCriteria(defaults)
+      setFallRiskOffline(false)
+      setFallRiskSuspected(computeSuspectedFallRisk(defaults))
+    }
+    setFallRiskModalOpen(true)
+  }
+
+  const handleSaveFallRiskEdit = async () => {
+    if (!patient) return
+    setFallRiskSaving(true)
+    try {
+      await saveFallRiskAssessment({
+        ...(editingFallRisk ? { id: editingFallRisk.id, visit_id: editingFallRisk.visit_id, bill_number: editingFallRisk.bill_number } : {}),
+        patient_id: patient.id,
+        patient_uid: patient.uid,
+        patient_name: patient.full_name,
+        patient_age: patient.age,
+        patient_gender: patient.gender,
+        assessment_date: editingFallRisk?.assessment_date || new Date().toISOString().split('T')[0],
+        status: fallRiskOffline ? 'offline_pending' : 'completed',
+        recorded_offline: fallRiskOffline,
+        criteria: fallRiskCriteria,
+        suspected_fall_risk: fallRiskOffline ? null : fallRiskSuspected,
+      })
+      const refreshed = await getFallRiskAssessments(patient.uid || id)
+      setFallRisks(refreshed)
+      setFallRiskModalOpen(false)
+    } catch (err) {
+      console.error('Failed to update fall risk:', err)
+    } finally {
+      setFallRiskSaving(false)
     }
   }
 
@@ -307,6 +367,11 @@ export default function PatientDetailPage() {
                       <Badge variant="outline" className="text-[9px] font-bold text-slate-600 bg-white border-slate-300">
                         {ass.data?.assessment_stage || (idx === clinicalAssessments.length - 1 ? 'Baseline' : `Session ${clinicalAssessments.length - idx}`)}
                       </Badge>
+                      {ass.status === 'draft' && (
+                        <Badge className="bg-amber-500 text-white border-none text-[9px] px-1.5 py-0 font-bold">
+                          DRAFT
+                        </Badge>
+                      )}
                     </div>
                     <span className="text-[10px] text-slate-500 font-mono font-semibold">{ass.assessment_date}</span>
                   </div>
@@ -340,12 +405,86 @@ export default function PatientDetailPage() {
                     <Button 
                       size="sm" 
                       variant="outline" 
+                      onClick={() => router.push(`/patients/${patient.id}/assessment?assessmentId=${ass.id}&mode=edit`)}
+                      className="h-7 px-2.5 text-[11px] font-bold text-amber-700 border-amber-200 hover:bg-amber-50"
+                    >
+                      <Pencil className="w-3 h-3 mr-1" /> {ass.status === 'draft' ? 'Complete' : 'Edit'}
+                    </Button>
+                    <Button 
+                      size="sm" 
+                      variant="outline" 
                       onClick={() => router.push(`/patients/${patient.id}/assessment?assessmentId=${ass.id}`)}
                       className="flex-1 h-7 text-[11px] font-bold text-blue-700 border-blue-200 hover:bg-blue-50"
                     >
                       View Report ({ass.assessment_date}) →
                     </Button>
                   </div>
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
+
+        {/* DPDP Consent & Fall Risk Screening Cards */}
+        <Card className="border-emerald-200/80 bg-emerald-50/20">
+          <CardHeader className="py-3 px-4 border-b border-emerald-100">
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-emerald-900 flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-600" /> Treatment Consent (DPDP Act)
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="p-4 text-xs space-y-2">
+            {consent?.consent_given ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Badge className="bg-emerald-600 text-white text-[10px]">Active for Treatment</Badge>
+                  <span className="text-[10px] font-mono text-slate-500">{consent.consent_version}</span>
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  Recorded on {formatDateTime(consent.consented_at)} by {consent.verified_by || 'Front Desk'}.
+                </p>
+                {consent.signature_data_url && (
+                  <img src={consent.signature_data_url} alt="Patient Consent Signature" className="h-12 bg-white border rounded-lg p-1 object-contain" />
+                )}
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-500">No digital DPDP consent logged yet (pre-update patient).</p>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="border-amber-200/80 bg-amber-50/15">
+          <CardHeader className="py-3 px-4 border-b border-amber-100 flex flex-row items-center justify-between">
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600" /> Fall Risk Screenings ({fallRisks.length})
+            </CardTitle>
+            <Button size="sm" variant="outline" onClick={() => openFallRiskEditor()} className="h-6 px-2 text-[10px] font-bold border-amber-300 text-amber-800 hover:bg-amber-50">
+              + Screen
+            </Button>
+          </CardHeader>
+          <CardContent className="p-4 space-y-2.5 text-xs">
+            {fallRisks.length === 0 ? (
+              <p className="text-[11px] text-slate-500">No fall risk screening recorded yet.</p>
+            ) : (
+              fallRisks.map((fr) => (
+                <div key={fr.id} className="p-2.5 bg-white border rounded-xl flex items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-1.5">
+                      {fr.status === 'offline_pending' ? (
+                        <Badge className="bg-amber-500 text-white text-[10px] gap-1">
+                          <Clock className="w-3 h-3" /> Recorded Offline
+                        </Badge>
+                      ) : fr.suspected_fall_risk === 'YES' ? (
+                        <Badge className="bg-red-600 text-white text-[10px]">Fall Risk: YES</Badge>
+                      ) : (
+                        <Badge className="bg-emerald-600 text-white text-[10px]">Fall Risk: NO</Badge>
+                      )}
+                      {fr.bill_number && <span className="font-mono text-[10px] text-slate-500">{fr.bill_number}</span>}
+                    </div>
+                    <p className="text-[10px] text-slate-500 font-mono">{fr.assessment_date}</p>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => openFallRiskEditor(fr)} className="h-7 px-2 text-[11px] font-bold border-amber-200 text-amber-800 hover:bg-amber-50">
+                    <Pencil className="w-3 h-3 mr-1" /> {fr.status === 'offline_pending' ? 'Complete' : 'Edit'}
+                  </Button>
                 </div>
               ))
             )}
@@ -484,6 +623,31 @@ export default function PatientDetailPage() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={fallRiskModalOpen} onOpenChange={setFallRiskModalOpen}>
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Update Fall Risk Assessment</DialogTitle>
+          </DialogHeader>
+          <FallRiskCard
+            patientName={patient.full_name}
+            patientAge={patient.age}
+            patientGender={patient.gender}
+            criteria={fallRiskCriteria}
+            onCriteriaChange={setFallRiskCriteria}
+            recordedOffline={fallRiskOffline}
+            onRecordedOfflineChange={setFallRiskOffline}
+            suspectedOverride={fallRiskSuspected}
+            onSuspectedOverrideChange={setFallRiskSuspected}
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setFallRiskModalOpen(false)}>Cancel</Button>
+            <Button type="button" onClick={handleSaveFallRiskEdit} disabled={fallRiskSaving} className="bg-blue-600 hover:bg-blue-700 text-white">
+              {fallRiskSaving ? 'Saving...' : 'Save Fall Risk Assessment'}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

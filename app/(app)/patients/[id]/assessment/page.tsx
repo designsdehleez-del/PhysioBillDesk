@@ -6,7 +6,7 @@ import Link from 'next/link'
 import { 
   Stethoscope, Activity, CheckCircle2, ArrowLeft, Printer, Share2, 
   MessageCircle, CreditCard, Sparkles, FileText, User, Calendar, Tag, Shield, Save,
-  Plus, TrendingDown, Clock, History, ChevronRight, Download
+  Plus, TrendingDown, Clock, History, ChevronRight, Download, Pencil
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -38,6 +38,7 @@ export default function PatientAssessmentPage({ params }: { params: Promise<{ id
   const [saving, setSaving] = useState(false)
   const [allAssessments, setAllAssessments] = useState<ClinicalAssessment[]>([])
   const [savedAssessment, setSavedAssessment] = useState<ClinicalAssessment | null>(null)
+  const [editingAssessmentId, setEditingAssessmentId] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<'report' | 'form'>('report')
 
   // Date-wise Assessment Meta
@@ -134,13 +135,18 @@ export default function PatientAssessmentPage({ params }: { params: Promise<{ id
         if (mode === 'new' || existing.length === 0) {
           setViewMode('form')
           setSavedAssessment(null)
+          setEditingAssessmentId(null)
           setAssessmentDate(new Date().toISOString().split('T')[0])
           setAssessmentStage(existing.length === 0 ? 'Baseline / Initial Evaluation' : `Re-assessment (Session ${existing.length + 1})`)
         } else if (requestedId) {
           const matched = existing.find(a => a.id === requestedId) || existing[0]
           setSavedAssessment(matched)
-          setViewMode('report')
-          if (matched.data) setFormData(prev => ({ ...prev, ...matched.data }))
+          setViewMode(mode === 'edit' ? 'form' : 'report')
+          setEditingAssessmentId(mode === 'edit' ? matched.id : null)
+          if (matched.data) {
+            setFormData(prev => ({ ...prev, ...matched.data }))
+            if (matched.data.assessment_stage) setAssessmentStage(matched.data.assessment_stage)
+          }
           if (matched.vas_score !== undefined && matched.vas_score !== null) setVasScore(Number(matched.vas_score))
           if (matched.type) setAssessmentType(matched.type)
           if (matched.assessment_date) setAssessmentDate(matched.assessment_date)
@@ -179,12 +185,27 @@ export default function PatientAssessmentPage({ params }: { params: Promise<{ id
   const handleStartNewAssessment = () => {
     setViewMode('form')
     setSavedAssessment(null)
+    setEditingAssessmentId(null)
     setAssessmentDate(new Date().toISOString().split('T')[0])
     setAssessmentStage(allAssessments.length === 0 ? 'Baseline / Initial Evaluation' : `Re-assessment (Session ${allAssessments.length + 1})`)
     setVasScore(5)
   }
 
+  const handleEditAssessment = (ass: ClinicalAssessment) => {
+    setEditingAssessmentId(ass.id)
+    setSavedAssessment(ass)
+    setVasScore(Number(ass.vas_score ?? 5))
+    setAssessmentType(ass.type)
+    if (ass.assessment_date) setAssessmentDate(ass.assessment_date)
+    if (ass.data) {
+      setFormData(prev => ({ ...prev, ...ass.data }))
+      if (ass.data.assessment_stage) setAssessmentStage(ass.data.assessment_stage)
+    }
+    setViewMode('form')
+  }
+
   const handleSelectHistoricalAssessment = (ass: ClinicalAssessment) => {
+    setEditingAssessmentId(null)
     setSavedAssessment(ass)
     setViewMode('report')
     setVasScore(Number(ass.vas_score ?? 5))
@@ -193,18 +214,20 @@ export default function PatientAssessmentPage({ params }: { params: Promise<{ id
     if (ass.data) setFormData(prev => ({ ...prev, ...ass.data }))
   }
 
-  const handleSaveAssessment = async (e: React.FormEvent) => {
+  const handleSaveAssessment = async (e: React.FormEvent, saveAsDraft = false) => {
     e.preventDefault()
     if (!patient) return
 
     setSaving(true)
     try {
-      // NOTE: We deliberately do NOT pass an id so saveAssessment creates a fresh, immutable
-      // record for this assessment date without overwriting any prior assessment!
+      // If editing an existing draft/assessment, pass its id to update it in-place;
+      // otherwise omit id to create a fresh record for this assessment date.
       const record = await saveAssessment({
+        ...(editingAssessmentId ? { id: editingAssessmentId } : {}),
         patient_id: patient.id,
         patient_uid: patient.uid,
         type: assessmentType,
+        status: saveAsDraft ? 'draft' : 'completed',
         assessment_date: assessmentDate || new Date().toISOString().split('T')[0],
         doctor_id: profile?.id || null,
         doctor_name: profile?.name || formData.physio_name || 'Physiotherapist',
@@ -223,11 +246,14 @@ export default function PatientAssessmentPage({ params }: { params: Promise<{ id
       const refreshed = await getAssessments(patientId)
       setAllAssessments(refreshed)
       setSavedAssessment(record)
+      setEditingAssessmentId(null)
       setViewMode('report')
 
       toast({
-        title: 'New Clinical Assessment Saved!',
-        description: `Assessment logged for ${record.assessment_date}. Total assessments: ${refreshed.length}.`,
+        title: saveAsDraft ? 'Assessment Saved as Draft!' : editingAssessmentId ? 'Assessment Updated!' : 'New Clinical Assessment Saved!',
+        description: saveAsDraft
+          ? `Draft saved for ${record.assessment_date}. You can resume and complete it anytime.`
+          : `Assessment logged for ${record.assessment_date}. Total assessments: ${refreshed.length}.`,
       })
     } catch (err) {
       toast({
@@ -400,6 +426,11 @@ Contact: 08383936905`
                   }`}>
                     {stageLabel}
                   </Badge>
+                  {ass.status === 'draft' && (
+                    <Badge className="text-[9px] px-1.5 py-0 h-4 border-none font-bold bg-amber-500 text-white">
+                      DRAFT
+                    </Badge>
+                  )}
                   <span className={`text-[10px] font-bold ${
                     isSelected ? 'text-amber-300' : 'text-rose-600'
                   }`}>
@@ -435,6 +466,11 @@ Contact: 08383936905`
                       {savedAssessment.data.assessment_stage}
                     </Badge>
                   )}
+                  {savedAssessment.status === 'draft' && (
+                    <Badge className="bg-amber-500 text-white border-none text-[10px] font-bold px-2 py-0.5">
+                      Incomplete / Draft
+                    </Badge>
+                  )}
                 </div>
                 <h2 className="text-xl font-black text-white">{branding.clinicName || 'PHYSIONAUTICS PAIN REHABILITATION'}</h2>
                 <p className="text-xs text-blue-200/80">{branding.tagline || 'Specialized Orthopedic, Spine & Neuro Rehabilitation'}</p>
@@ -442,8 +478,15 @@ Contact: 08383936905`
             </div>
 
             <div className="flex flex-wrap items-center gap-2 print:hidden">
+              <Button
+                onClick={() => handleEditAssessment(savedAssessment)}
+                variant="outline"
+                className="bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 border-amber-400/40 text-xs font-bold gap-1.5 h-9 rounded-xl"
+              >
+                <Pencil className="w-3.5 h-3.5" /> {savedAssessment.status === 'draft' ? 'Complete Draft' : 'Edit Assessment'}
+              </Button>
               <Button 
-                onClick={() => window.open(`${getAssessmentPdfUrl(savedAssessment, patient)}&print=true`, '_blank')} 
+                onClick={() => window.open(`${getAssessmentPdfUrl(savedAssessment, patient)}&print=true`, '_blank')}  
                 variant="outline" 
                 className="bg-white/10 hover:bg-white/20 text-white border-white/30 text-xs font-bold gap-1.5 h-9 rounded-xl"
               >
@@ -865,12 +908,21 @@ Contact: 08383936905`
                 ) : (
                   <div />
                 )}
-                <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
                   <Button type="button" variant="outline" onClick={() => router.back()} className="h-11 rounded-xl text-xs">
                     Cancel
                   </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={saving}
+                    onClick={(e) => handleSaveAssessment(e as any, true)}
+                    className="h-11 rounded-xl text-xs font-bold border-amber-300 text-amber-800 bg-amber-50 hover:bg-amber-100 gap-1.5"
+                  >
+                    <Clock className="w-4 h-4" /> Save as Draft (Finish Later)
+                  </Button>
                   <Button type="submit" disabled={saving} className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs h-11 px-6 rounded-xl shadow-md gap-2">
-                    <Save className="w-4 h-4" /> Save Clinical Assessment & Generate Report
+                    <Save className="w-4 h-4" /> {editingAssessmentId ? 'Update & Finalize Assessment' : 'Save Clinical Assessment & Generate Report'}
                   </Button>
                 </div>
               </div>

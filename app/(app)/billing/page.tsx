@@ -18,12 +18,18 @@ import { formatCurrency, formatDate } from '@/lib/utils'
 import type { Patient, Service, Centre, Doctor, DiscountPreset, Physiotherapist } from '@/lib/supabase/types'
 import {
   getCentres, getDoctors, getPatients, getServices, getPhysiotherapists,
-  getVisits, saveVisit, exportBillsToExcel, exportSingleBillToExcel,
+  getVisits, saveVisit, saveFallRiskAssessment, exportBillsToExcel, exportSingleBillToExcel,
   StoredVisit, BillLineItem
 } from '@/lib/data-store'
 import { openWhatsAppInvoice, getFeedbackUrl } from '@/lib/whatsapp'
 import { PrintableInvoiceModal } from '@/components/billing/printable-invoice-modal'
 import { WhatsAppShareModal } from '@/components/billing/whatsapp-share-modal'
+import {
+  FallRiskCard,
+  createDefaultFallRiskCriteria,
+  computeSuspectedFallRisk,
+  type FallRiskCriteria,
+} from '@/components/billing/fall-risk-card'
 
 export default function BillingPage() {
   const router = useRouter()
@@ -76,6 +82,11 @@ export default function BillingPage() {
   // WhatsApp share modal state
   const [whatsAppModalVisit, setWhatsAppModalVisit] = useState<StoredVisit | null>(null)
   const [whatsAppModalOpen, setWhatsAppModalOpen] = useState(false)
+
+  // Fall Risk Assessment state (pre-invoice)
+  const [fallRiskCriteria, setFallRiskCriteria] = useState<FallRiskCriteria>(createDefaultFallRiskCriteria())
+  const [fallRiskOffline, setFallRiskOffline] = useState(false)
+  const [fallRiskSuspected, setFallRiskSuspected] = useState<'YES' | 'NO'>('NO')
 
   const loadData = useCallback(async () => {
     const [cList, dList, pList, vList, sList, ptList] = await Promise.all([
@@ -131,6 +142,10 @@ export default function BillingPage() {
   // Pre-fill primary doctor and physiotherapist when selectedPatient changes
   useEffect(() => {
     if (selectedPatient) {
+      const defaults = createDefaultFallRiskCriteria(selectedPatient.age)
+      setFallRiskCriteria(defaults)
+      setFallRiskOffline(false)
+      setFallRiskSuspected(computeSuspectedFallRisk(defaults))
       if (selectedPatient.primary_doctor_id) {
         setPrimaryDoctorId(selectedPatient.primary_doctor_id)
         setSelectedDoctorId(selectedPatient.primary_doctor_id)
@@ -272,6 +287,24 @@ export default function BillingPage() {
         paymentMode,
         notes: notes.trim() || undefined,
       })
+
+      // Persist Fall Risk Assessment (completed or recorded offline for later edit)
+      await saveFallRiskAssessment({
+        patient_id: selectedPatient.id,
+        patient_uid: selectedPatient.uid,
+        patient_name: selectedPatient.full_name,
+        patient_age: selectedPatient.age,
+        patient_gender: selectedPatient.gender,
+        visit_id: saved.id,
+        bill_number: saved.bill_number,
+        assessment_date: new Date().toISOString().split('T')[0],
+        status: fallRiskOffline ? 'offline_pending' : 'completed',
+        recorded_offline: fallRiskOffline,
+        criteria: fallRiskCriteria,
+        suspected_fall_risk: fallRiskOffline ? null : fallRiskSuspected,
+        recorded_by: profile?.name || 'Clinic Reception',
+        centre_name: selectedCentre?.name || profile?.centreName || 'PhysioNautics Clinic',
+      }).catch(err => console.warn('Fall risk save warning:', err))
 
       setRecentSavedVisit(saved)
       setWhatsAppModalVisit(saved)
@@ -856,6 +889,24 @@ export default function BillingPage() {
                             />
                           </div>
                         </div>
+
+                        {/* Fall Risk Screening (Pre-Invoice) */}
+                        {selectedPatient && (
+                          <div className="pt-1">
+                            <FallRiskCard
+                              patientName={selectedPatient.full_name}
+                              patientAge={selectedPatient.age}
+                              patientGender={selectedPatient.gender}
+                              criteria={fallRiskCriteria}
+                              onCriteriaChange={setFallRiskCriteria}
+                              recordedOffline={fallRiskOffline}
+                              onRecordedOfflineChange={setFallRiskOffline}
+                              suspectedOverride={fallRiskSuspected}
+                              onSuspectedOverrideChange={setFallRiskSuspected}
+                              compact
+                            />
+                          </div>
+                        )}
 
                         {/* Calculated Grand Total */}
                         <div className="bg-gray-50 p-3.5 rounded-xl border space-y-1.5 text-xs">

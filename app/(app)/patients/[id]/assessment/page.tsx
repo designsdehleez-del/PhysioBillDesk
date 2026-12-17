@@ -17,9 +17,15 @@ import { Badge } from '@/components/ui/badge'
 import { useToast } from '@/components/ui/use-toast'
 import { useAuth } from '@/contexts/auth-context'
 import { useClinicBranding } from '@/lib/settings-store'
-import { getPatients, saveAssessment, getAssessments } from '@/lib/data-store'
+import { getPatients, saveAssessment, getAssessments, saveFallRiskAssessment, getFallRiskAssessments } from '@/lib/data-store'
 import { getAssessmentPdfUrl } from '@/lib/whatsapp'
 import type { Patient, ClinicalAssessment } from '@/lib/supabase/types'
+import {
+  FallRiskCard,
+  createDefaultFallRiskCriteria,
+  computeSuspectedFallRisk,
+  type FallRiskCriteria,
+} from '@/components/billing/fall-risk-card'
 
 export default function PatientAssessmentPage({ params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = use(params)
@@ -44,6 +50,12 @@ export default function PatientAssessmentPage({ params }: { params: Promise<{ id
   // Date-wise Assessment Meta
   const [assessmentDate, setAssessmentDate] = useState<string>(new Date().toISOString().split('T')[0])
   const [assessmentStage, setAssessmentStage] = useState<string>('Baseline / Initial Evaluation')
+
+  // Compulsory Fall Risk Assessment State
+  const [fallRiskCriteria, setFallRiskCriteria] = useState<FallRiskCriteria>(createDefaultFallRiskCriteria())
+  const [fallRiskOffline, setFallRiskOffline] = useState<boolean>(false)
+  const [fallRiskSuspected, setFallRiskSuspected] = useState<'YES' | 'NO'>('NO')
+  const [existingFallRiskId, setExistingFallRiskId] = useState<string | null>(null)
 
   // Form State
   const [vasScore, setVasScore] = useState<number>(6)
@@ -121,8 +133,19 @@ export default function PatientAssessmentPage({ params }: { params: Promise<{ id
         const found = patients.find(p => p.id === patientId || p.uid === patientId)
         if (found) {
           setPatient(found)
+          const defaults = createDefaultFallRiskCriteria(found.age)
+          setFallRiskCriteria(defaults)
+          setFallRiskSuspected(computeSuspectedFallRisk(defaults))
           if (found.initial_complaint) {
             setFormData(prev => ({ ...prev, main_problem: prev.main_problem || found.initial_complaint! }))
+          }
+          const frList = await getFallRiskAssessments(found.uid || found.id).catch(() => [])
+          if (frList.length > 0) {
+            const latestFr = frList[0]
+            setExistingFallRiskId(latestFr.id)
+            if (latestFr.criteria) setFallRiskCriteria(latestFr.criteria)
+            setFallRiskOffline(latestFr.status === 'offline_pending' || Boolean(latestFr.recorded_offline))
+            setFallRiskSuspected(latestFr.suspected_fall_risk || computeSuspectedFallRisk(latestFr.criteria || defaults))
           }
         }
 
@@ -235,6 +258,8 @@ export default function PatientAssessmentPage({ params }: { params: Promise<{ id
         data: {
           ...formData,
           assessment_stage: assessmentStage,
+          fall_risk_suspected: fallRiskOffline ? 'OFFLINE_PENDING' : fallRiskSuspected,
+          fall_risk_offline: fallRiskOffline,
           patient_name: patient.full_name,
           patient_phone: patient.phone,
           patient_age: patient.age,
@@ -242,6 +267,23 @@ export default function PatientAssessmentPage({ params }: { params: Promise<{ id
           centre_name: (patient as any).centre_name || 'New Friends Colony, New Delhi',
         },
       })
+
+      // Persist Compulsory Fall Risk Assessment alongside Physio/Neuro assessment
+      await saveFallRiskAssessment({
+        ...(existingFallRiskId ? { id: existingFallRiskId } : {}),
+        patient_id: patient.id,
+        patient_uid: patient.uid,
+        patient_name: patient.full_name,
+        patient_age: patient.age,
+        patient_gender: patient.gender,
+        assessment_date: assessmentDate || new Date().toISOString().split('T')[0],
+        status: fallRiskOffline ? 'offline_pending' : 'completed',
+        recorded_offline: fallRiskOffline,
+        criteria: fallRiskCriteria,
+        suspected_fall_risk: fallRiskOffline ? null : fallRiskSuspected,
+        recorded_by: profile?.name || formData.physio_name || 'Physiotherapist',
+        centre_name: (patient as any).centre_name || 'New Friends Colony, New Delhi',
+      }).catch(err => console.warn('Fall risk save warning:', err))
 
       const refreshed = await getAssessments(patientId)
       setAllAssessments(refreshed)
@@ -889,6 +931,24 @@ Contact: 08383936905`
                     </div>
                   </div>
                 </div>
+              </div>
+
+              {/* Section 5: Compulsory Fall Risk Assessment */}
+              <div className="space-y-3 pt-4 border-t border-slate-100">
+                <h3 className="text-xs font-extrabold text-amber-900 uppercase tracking-wider">
+                  5. Compulsory Fall Risk Assessment (All Patients)
+                </h3>
+                <FallRiskCard
+                  patientName={patient.full_name}
+                  patientAge={patient.age}
+                  patientGender={patient.gender}
+                  criteria={fallRiskCriteria}
+                  onCriteriaChange={setFallRiskCriteria}
+                  recordedOffline={fallRiskOffline}
+                  onRecordedOfflineChange={setFallRiskOffline}
+                  suspectedOverride={fallRiskSuspected}
+                  onSuspectedOverrideChange={setFallRiskSuspected}
+                />
               </div>
 
               {/* Submit Buttons */}

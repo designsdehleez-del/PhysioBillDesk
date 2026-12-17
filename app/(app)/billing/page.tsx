@@ -18,7 +18,7 @@ import { formatCurrency, formatDate } from '@/lib/utils'
 import type { Patient, Service, Centre, Doctor, DiscountPreset, Physiotherapist } from '@/lib/supabase/types'
 import {
   getCentres, getDoctors, getPatients, getServices, getPhysiotherapists,
-  getVisits, saveVisit, saveFallRiskAssessment, exportBillsToExcel, exportSingleBillToExcel,
+  getVisits, saveVisit, saveFallRiskAssessment, getFallRiskAssessments, exportBillsToExcel, exportSingleBillToExcel,
   StoredVisit, BillLineItem
 } from '@/lib/data-store'
 import { openWhatsAppInvoice, getFeedbackUrl } from '@/lib/whatsapp'
@@ -139,13 +139,23 @@ export default function BillingPage() {
     }
   }, [preselectedId])
 
-  // Pre-fill primary doctor and physiotherapist when selectedPatient changes
+  // Pre-fill primary doctor, physiotherapist, and latest Fall Risk when selectedPatient changes
   useEffect(() => {
     if (selectedPatient) {
       const defaults = createDefaultFallRiskCriteria(selectedPatient.age)
       setFallRiskCriteria(defaults)
       setFallRiskOffline(false)
       setFallRiskSuspected(computeSuspectedFallRisk(defaults))
+      getFallRiskAssessments(selectedPatient.uid || selectedPatient.id)
+        .then((list) => {
+          if (list.length > 0) {
+            const latest = list[0]
+            if (latest.criteria) setFallRiskCriteria(latest.criteria)
+            setFallRiskOffline(latest.status === 'offline_pending' || Boolean(latest.recorded_offline))
+            setFallRiskSuspected(latest.suspected_fall_risk || computeSuspectedFallRisk(latest.criteria || defaults))
+          }
+        })
+        .catch(() => {})
       if (selectedPatient.primary_doctor_id) {
         setPrimaryDoctorId(selectedPatient.primary_doctor_id)
         setSelectedDoctorId(selectedPatient.primary_doctor_id)
